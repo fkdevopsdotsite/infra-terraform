@@ -1,0 +1,79 @@
+#cloud-config
+hostname: ${hostname}
+fqdn: ${hostname}.${cluster_name}.fkdevops.site
+manage_etc_hosts: true
+timezone: ${timezone}
+package_update: true
+
+packages: [qemu-guest-agent, curl, open-iscsi, nfs-common]
+
+users:
+  - name: ${ssh_user}
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${ssh_public_key}
+
+write_files:
+  # Pre-provisioned CAs: K3s signs server/client certs with them, so the Hub already trusts the
+  # API endpoint and holds a valid client cert (both generated in Terraform) – no post-boot handshake.
+  - path: /var/lib/rancher/k3s/server/tls/server-ca.crt
+    permissions: "0644"
+    content: |
+      ${indent(6, server_ca_crt)}
+  - path: /var/lib/rancher/k3s/server/tls/server-ca.key
+    permissions: "0600"
+    content: |
+      ${indent(6, server_ca_key)}
+  - path: /var/lib/rancher/k3s/server/tls/client-ca.crt
+    permissions: "0644"
+    content: |
+      ${indent(6, client_ca_crt)}
+  - path: /var/lib/rancher/k3s/server/tls/client-ca.key
+    permissions: "0600"
+    content: |
+      ${indent(6, client_ca_key)}
+
+  - path: /etc/rancher/k3s/config.yaml
+    permissions: "0600"
+    content: |
+      token: ${k3s_token}
+      write-kubeconfig-mode: "0644"
+      node-name: ${hostname}
+      tls-san:
+%{ for san in tls_sans ~}
+        - ${san}
+%{ endfor ~}
+      disable: [servicelb]
+      node-label:
+        - platform.fkdevops.site/cluster=${cluster_name}
+%{ if is_first ~}
+      cluster-init: true
+%{ else ~}
+      server: https://${first_node}:6443
+%{ endif ~}
+
+  - path: /opt/bootstrap/bootstrap.sh
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      echo "[bootstrap] installing K3s ${k3s_version} (${hostname}, cluster ${cluster_name})"
+      curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${k3s_version}" sh -s - server
+      export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+      until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 5; done
+      echo "[bootstrap] K3s ready"
+%{ if is_first ~}
+      # Namespaces ArgoCD/Crossplane expect to exist with the webhook opt-in label
+      kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+%{ endif ~}
+      touch /opt/bootstrap/.done
+
+runcmd:
+  - systemctl enable --now qemu-guest-agent
+  - systemctl enable --now iscsid
+  - /opt/bootstrap/bootstrap.sh 2>&1 | tee /var/log/k3s-bootstrap.log
+
+final_message: "K3s node ${hostname} (${cluster_name}) ready after $UPTIME seconds"

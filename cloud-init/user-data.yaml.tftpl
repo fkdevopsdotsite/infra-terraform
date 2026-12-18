@@ -1,0 +1,155 @@
+#cloud-config
+hostname: ${hostname}
+fqdn: ${hostname}.local
+manage_etc_hosts: true
+timezone: ${timezone}
+package_update: true
+package_upgrade: false
+
+packages:
+  - qemu-guest-agent
+  - curl
+  - open-iscsi
+  - nfs-common
+  - jq
+
+users:
+  - name: ${ssh_user}
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${ssh_public_key}
+
+write_files:
+  # K3s server configuration (declarative, picked up by the installer).
+  - path: /etc/rancher/k3s/config.yaml
+    permissions: "0600"
+    content: |
+      write-kubeconfig-mode: "0644"
+      tls-san:
+%{ for san in k3s_tls_sans ~}
+        - ${san}
+%{ endfor ~}
+      disable:
+        - servicelb
+      node-label:
+        - node-role.fkdevopsdotsite/hub=true
+
+  # ArgoCD Helm values: minimal bootstrap, everything else is reconciled from hub-platform-gitops.
+  - path: /opt/bootstrap/argocd-values.yaml
+    permissions: "0644"
+    content: |
+      global:
+        domain: argocd.${hostname}.local
+      configs:
+        params:
+          server.insecure: true
+        cm:
+          application.resourceTrackingMethod: annotation
+          timeout.reconciliation: 60s
+      server:
+        ingress:
+          enabled: false
+      dex:
+        enabled: false
+      notifications:
+        enabled: false
+
+%{ if gitops_repo_ssh_private_key != "" ~}
+  # Read-only deploy key for a private hub-platform-gitops repo.
+  - path: /opt/bootstrap/argocd-repo-secret.yaml
+    permissions: "0600"
+    content: |
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: hub-platform-gitops-repo
+        namespace: argocd
+        labels:
+          argocd.argoproj.io/secret-type: repository
+      stringData:
+        type: git
+        url: ${gitops_repo_url}
+        sshPrivateKey: |
+          ${indent(10, gitops_repo_ssh_private_key)}
+%{ endif ~}
+
+  # Root App-of-Apps pointing at hub-platform-gitops.
+  - path: /opt/bootstrap/argocd-root-app.yaml
+    permissions: "0644"
+    content: |
+      apiVersion: argoproj.io/v1alpha1
+      kind: Application
+      metadata:
+        name: hub-platform-root
+        namespace: argocd
+        finalizers:
+          - resources-finalizer.argocd.argoproj.io
+      spec:
+        project: default
+        source:
+          repoURL: ${gitops_repo_url}
+          targetRevision: ${gitops_repo_revision}
+          path: ${gitops_root_path}
+        destination:
+          server: https://kubernetes.default.svc
+          namespace: argocd
+        syncPolicy:
+          automated:
+            prune: true
+            selfHeal: true
+          syncOptions:
+            - CreateNamespace=true
+            - ServerSideApply=true
+
+  - path: /opt/bootstrap/bootstrap.sh
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+      log() { echo "[bootstrap] $*"; }
+
+      log "Installing K3s ${k3s_version}"
+      curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${k3s_version}" sh -s - server
+
+      log "Waiting for node to become Ready"
+      until kubectl wait --for=condition=Ready node --all --timeout=30s >/dev/null 2>&1; do sleep 5; done
+
+      log "Installing Helm"
+      curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+
+      log "Installing Bank-Vaults operator (sync wave -3 prerequisite)"
+      helm upgrade --install vault-operator oci://ghcr.io/bank-vaults/helm-charts/vault-operator \
+        --version "${bank_vaults_operator_chart_version}" \
+        --namespace vault-system --create-namespace --wait
+
+      log "Installing ArgoCD"
+      helm repo add argo https://argoproj.github.io/argo-helm
+      helm repo update
+      helm upgrade --install argocd argo/argo-cd \
+        --version "${argocd_chart_version}" \
+        --namespace argocd --create-namespace \
+        --values /opt/bootstrap/argocd-values.yaml --wait
+
+%{ if gitops_repo_ssh_private_key != "" ~}
+      log "Registering private GitOps repository"
+      kubectl apply -f /opt/bootstrap/argocd-repo-secret.yaml
+      shred -u /opt/bootstrap/argocd-repo-secret.yaml
+%{ endif ~}
+
+      log "Applying root App-of-Apps (${gitops_repo_url}@${gitops_repo_revision}:${gitops_root_path})"
+      kubectl apply -f /opt/bootstrap/argocd-root-app.yaml
+
+      log "Bootstrap finished. Initial ArgoCD admin password:"
+      kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+      touch /opt/bootstrap/.done
+
+runcmd:
+  - systemctl enable --now qemu-guest-agent
+  - systemctl enable --now iscsid
+  - /opt/bootstrap/bootstrap.sh 2>&1 | tee /var/log/k3s-hub-bootstrap.log
+
+final_message: "K3s Hub ${hostname} bootstrapped after $UPTIME seconds. Log: /var/log/k3s-hub-bootstrap.log"

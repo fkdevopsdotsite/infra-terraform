@@ -1,0 +1,15 @@
+# Terraform state & workspace artefacts
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+crash.log
+
+# Local variable files may contain secrets
+terraform.tfvars
+*.auto.tfvars
+*.auto.tfvars.json
+
+# Rendered cloud-init / kubeconfigs
+*.iso
+kubeconfig*
