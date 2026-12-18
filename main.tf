@@ -5,7 +5,7 @@ locals {
     ssh_public_key                     = var.ssh_public_key
     timezone                           = var.timezone
     k3s_version                        = var.k3s_version
-    k3s_tls_sans                       = concat([var.vm_name], var.k3s_extra_tls_sans)
+    k3s_tls_sans                       = compact(concat([var.vm_name, var.static_ip], var.k3s_extra_tls_sans))
     argocd_chart_version               = var.argocd_chart_version
     bank_vaults_operator_chart_version = var.bank_vaults_operator_chart_version
     gitops_repo_url                    = var.gitops_repo_url
@@ -36,6 +36,13 @@ resource "libvirt_cloudinit_disk" "hub" {
   name      = "${var.vm_name}-cloudinit.iso"
   pool      = var.libvirt_pool
   user_data = local.cloud_init_user_data
+
+  network_config = var.static_ip != "" ? templatefile("${path.module}/cloud-init/network-config.yaml.tftpl", {
+    ip      = var.static_ip
+    prefix  = var.static_cidr_prefix
+    gateway = var.static_gateway
+    dns     = var.static_dns
+  }) : null
 }
 
 resource "libvirt_domain" "hub" {
@@ -56,8 +63,9 @@ resource "libvirt_domain" "hub" {
   }
 
   network_interface {
-    network_name   = var.libvirt_network
-    wait_for_lease = true
+    network_name = var.libvirt_network
+    # DHCP lease detection only works on NAT networks; with a static IP we already know the address
+    wait_for_lease = var.static_ip == ""
   }
 
   console {

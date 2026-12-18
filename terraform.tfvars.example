@@ -2,7 +2,12 @@
 
 libvirt_uri     = "qemu:///system"
 libvirt_pool    = "default"
-libvirt_network = "default"
+libvirt_network = "hostbridge" # br0 -> LAN 192.168.1.0/24
+
+static_ip          = "192.168.1.40"
+static_cidr_prefix = 24
+static_gateway     = "192.168.1.1"
+static_dns         = ["192.168.1.254"] # MikroTik CRS326 (serves fkdevops.site)
 
 vm_name      = "k3s-hub"
 vm_vcpu      = 4

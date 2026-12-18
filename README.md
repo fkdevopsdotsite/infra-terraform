@@ -24,7 +24,7 @@ platform component beyond the bootstrap.
 | Terraform >= 1.6 | or OpenTofu |
 | libvirt + QEMU/KVM | user must be in the `libvirt` group (or use `sudo`) |
 | Storage pool `default` | `virsh pool-list` |
-| Network `default` (DHCP) | `virsh net-list` |
+| Network `hostbridge` (bridge to `br0`/LAN) | `virsh net-list`; VM gets static `192.168.1.40` via cloud-init network-config |
 | SSH key pair | public key goes into `ssh_public_key` |
 
 ## Usage
@@ -68,6 +68,8 @@ See [`variables.tf`](./variables.tf). Most relevant:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `vm_vcpu` / `vm_memory_mb` / `vm_disk_gb` | `4` / `8192` / `60` | VM sizing |
+| `libvirt_network` | `hostbridge` | libvirt network (bridge to LAN) |
+| `static_ip` / `static_cidr_prefix` / `static_gateway` / `static_dns` | `192.168.1.40` / `24` / `192.168.1.1` / `[192.168.1.254]` | static addressing; `static_ip=""` falls back to DHCP |
 | `base_image_url` | Ubuntu 24.04 noble cloud image | Base qcow2 |
 | `k3s_version` | `v1.31.4+k3s1` | K3s release |
 | `k3s_extra_tls_sans` | `[]` | Extra API-server SANs (public DNS, VIP) |
@@ -77,7 +79,7 @@ See [`variables.tf`](./variables.tf). Most relevant:
 
 ## Outputs
 
-- `hub_ip` – DHCP lease of the VM
+- `hub_ip` – address of the VM (static or DHCP lease)
 - `ssh_command` – ready-to-copy SSH command
 - `kubeconfig_command` – fetches kubeconfig via `scripts/get-kubeconfig.sh`
 

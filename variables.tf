@@ -11,9 +11,31 @@ variable "libvirt_pool" {
 }
 
 variable "libvirt_network" {
-  description = "Existing libvirt network the Hub VM is attached to (DHCP)."
+  description = "Existing libvirt network the Hub VM is attached to. 'hostbridge' (br0) puts the VM on the LAN."
   type        = string
-  default     = "default"
+  default     = "hostbridge"
+}
+
+variable "static_ip" {
+  description = "Static IPv4 of the Hub VM. Empty = DHCP. Also published as *.hub.fkdevops.site by external-dns."
+  type        = string
+  default     = "192.168.1.40"
+}
+
+variable "static_cidr_prefix" {
+  type    = number
+  default = 24
+}
+
+variable "static_gateway" {
+  type    = string
+  default = "192.168.1.1"
+}
+
+variable "static_dns" {
+  description = "Resolvers for the VM (MikroTik CRS326 serves fkdevops.site)."
+  type        = list(string)
+  default     = ["192.168.1.254"]
 }
 
 variable "vm_name" {
